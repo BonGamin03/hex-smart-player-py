@@ -2,6 +2,7 @@ from player import Player
 from board import HexBoard
 from math import inf
 from collections import deque
+import heapq
 
 
 # Vecinos en even-r offset layout (hex grid)
@@ -19,10 +20,6 @@ def get_neighbors(row: int, col: int, size: int):
         if 0 <= r < size and 0 <= c < size:
             yield r, c
 
-
-# ---------------------------------------------------------------------------
-# Heurística: Dijkstra de costo mínimo (resistencia)
-# ---------------------------------------------------------------------------
 def resistance_heuristic(board_matrix: list, player_id: int, size: int) -> float:
     """
     Estima la distancia mínima de conexión para `player_id` usando
@@ -32,57 +29,12 @@ def resistance_heuristic(board_matrix: list, player_id: int, size: int) -> float
       - Si es del jugador         → 0  (ya ocupada, gratis)
       - Si está vacía             → 1  (hay que ocuparla)
       - Si es del oponente        → INF (bloqueada)
-
-    Jugador 1 (id=1): conecta columna 0 → columna size-1  (izquierda-derecha)
-    Jugador 2 (id=2): conecta fila 0  → fila  size-1    (arriba-abajo)
-
-    Retorna distancia_rival - distancia_yo  (mayor = mejor para yo)
     """
     opp = 3 - player_id
 
-    def dijkstra(pid: int) -> float:
-        dist = [[inf] * size for _ in range(size)]
-        heap = []  # (cost, row, col)
-
-        if pid == 1:
-            # Fuente: columna 0
-            for r in range(size):
-                cell = board_matrix[r][0]
-                if cell != opp:
-                    c0 = 0 if cell == pid else 1
-                    if c0 < dist[r][0]:
-                        dist[r][0] = c0
-                        _heap_push(heap, c0, r, 0)
-        else:
-            # Fuente: fila 0
-            for c in range(size):
-                cell = board_matrix[0][c]
-                if cell != opp:
-                    c0 = 0 if cell == pid else 1
-                    if c0 < dist[0][c]:
-                        dist[0][c] = c0
-                        _heap_push(heap, c0, 0, c)
-
-        while heap:
-            cost, r, c = _heap_pop(heap)
-            if cost > dist[r][c]:
-                continue
-            for nr, nc in get_neighbors(r, c, size):
-                cell = board_matrix[nr][nc]
-                if cell == opp:
-                    continue
-                nc_cost = cost + (0 if cell == pid else 1)
-                if nc_cost < dist[nr][nc]:
-                    dist[nr][nc] = nc_cost
-                    _heap_push(heap, nc_cost, nr, nc)
-
-        if pid == 1:
-            return min(dist[r][size - 1] for r in range(size))
-        else:
-            return min(dist[size - 1][c] for c in range(size))
-
-    my_dist  = dijkstra(player_id)
-    opp_dist = dijkstra(opp)
+    
+    my_dist  = dijkstra(player_id, size, board_matrix, opp)
+    opp_dist = dijkstra(opp, size, board_matrix, player_id)
 
     if opp_dist == inf and my_dist == inf:
         return 0.0
@@ -92,11 +44,47 @@ def resistance_heuristic(board_matrix: list, player_id: int, size: int) -> float
         return -1000.0
     return float(opp_dist - my_dist)
 
+def dijkstra(pid: int, size : int, board_matrix : list, opp : int) -> float:
+    dist = [[inf] * size for _ in range(size)]
+    heap = []  # (cost, row, col)
 
-# ---------------------------------------------------------------------------
-# Min-heap manual (para no importar heapq — aunque heapq es stdlib)
-# ---------------------------------------------------------------------------
-import heapq
+    if pid == 1:
+        # Fuente: columna 0
+        for r in range(size):
+            cell = board_matrix[r][0]
+            if cell != opp:
+                c0 = 0 if cell == pid else 1
+                if c0 < dist[r][0]:
+                    dist[r][0] = c0
+                    _heap_push(heap, c0, r, 0)
+    else:
+        # Fuente: fila 0
+        for c in range(size):
+            cell = board_matrix[0][c]
+            if cell != opp:
+                c0 = 0 if cell == pid else 1
+                if c0 < dist[0][c]:
+                    dist[0][c] = c0
+                    _heap_push(heap, c0, 0, c)
+
+    while heap:
+        cost, r, c = _heap_pop(heap)
+        if cost > dist[r][c]:
+            continue
+        for nr, nc in get_neighbors(r, c, size):
+            cell = board_matrix[nr][nc]
+            if cell == opp:
+                continue
+            nc_cost = cost + (0 if cell == pid else 1)
+            if nc_cost < dist[nr][nc]:
+                dist[nr][nc] = nc_cost
+                _heap_push(heap, nc_cost, nr, nc)
+
+    if pid == 1:
+        return min(dist[r][size - 1] for r in range(size))
+    else:
+        return min(dist[size - 1][c] for c in range(size))
+
 
 def _heap_push(h, cost, r, c):
     heapq.heappush(h, (cost, r, c))
@@ -104,10 +92,7 @@ def _heap_push(h, cost, r, c):
 def _heap_pop(h):
     return heapq.heappop(h)
 
-
-# ---------------------------------------------------------------------------
-# Verificación rápida de victoria vía BFS
-# ---------------------------------------------------------------------------
+#BFa para verificación de ganador 
 def check_winner(board_matrix: list, size: int, player_id: int) -> bool:
     """BFS para verificar si player_id ganó."""
     opp_set = set()
@@ -138,9 +123,8 @@ def check_winner(board_matrix: list, size: int, player_id: int) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# Ordenamiento de movimientos (move ordering) para mejorar poda
-# ---------------------------------------------------------------------------
+#Ordenar movimientos para optimizar poda alpha-beta
+
 def order_moves(moves: list, board_matrix: list, player_id: int, size: int) -> list:
     """
     Prioriza movimientos cerca del centro y de las propias fichas.
@@ -167,10 +151,6 @@ def order_moves(moves: list, board_matrix: list, player_id: int, size: int) -> l
 
     return sorted(moves, key=score)
 
-
-# ---------------------------------------------------------------------------
-# Minimax con poda Alpha-Beta e iterative deepening
-# ---------------------------------------------------------------------------
 class SmartPlayer(Player):
     """
     Jugador autónomo para HEX usando Minimax + poda Alpha-Beta.
@@ -188,9 +168,7 @@ class SmartPlayer(Player):
         super().__init__(player_id)
         self.opponent_id = 3 - player_id
 
-    # ------------------------------------------------------------------
-    # Punto de entrada
-    # ------------------------------------------------------------------
+
     def play(self, board: HexBoard) -> tuple:
         size = board.size
         matrix = board.board
@@ -232,9 +210,7 @@ class SmartPlayer(Player):
 
         return best_move
 
-    # ------------------------------------------------------------------
     # Raíz del minimax
-    # ------------------------------------------------------------------
     def _minimax_root(self, matrix, size, depth):
         moves = self._get_empty_cells(matrix, size)
         moves = order_moves(moves, matrix, self.player_id, size)
@@ -266,9 +242,9 @@ class SmartPlayer(Player):
 
         return best_val, best_move
 
-    # ------------------------------------------------------------------
+    
     # Minimax recursivo con poda alpha-beta
-    # ------------------------------------------------------------------
+
     def _minimax(
         self,
         matrix: list,
@@ -327,9 +303,7 @@ class SmartPlayer(Player):
                     break  # Poda alpha
             return min_eval
 
-    # ------------------------------------------------------------------
-    # Utilidad
-    # ------------------------------------------------------------------
+
     def _get_empty_cells(self, matrix: list, size: int) -> list:
         """Retorna lista de celdas vacías."""
         return [
